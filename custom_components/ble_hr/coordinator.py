@@ -46,6 +46,8 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_notify_ts: float = 0.0
         self._stale_task: asyncio.Task | None = None
         self._unsub_bt: callback | None = None
+        self._last_device: Any = None
+        self._last_device_ts: float = 0.0
         self._stopped = False
         self.data: dict[str, Any] = {
             "heart_rate": None,
@@ -97,6 +99,8 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.address,
             service_info.rssi,
         )
+        self._last_device = service_info.device
+        self._last_device_ts = time.monotonic()
         if self._client is None or not self._client.is_connected:
             self.hass.async_create_task(self._async_connect())
 
@@ -107,9 +111,16 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._connect_lock:
             if self._client and self._client.is_connected:
                 return
-            ble_device = bluetooth.async_ble_device_from_address(
-                self.hass, self.address, connectable=True
-            )
+            ble_device = None
+            if (
+                self._last_device is not None
+                and time.monotonic() - self._last_device_ts < 30
+            ):
+                ble_device = self._last_device
+            if ble_device is None:
+                ble_device = bluetooth.async_ble_device_from_address(
+                    self.hass, self.address, connectable=True
+                )
             if not ble_device:
                 _LOGGER.warning(
                     "ble_hr diag: no connectable device found for %s", self.address
