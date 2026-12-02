@@ -92,6 +92,11 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Reconnect whenever the device wakes up and advertises."""
         if self._stopped:
             return
+        _LOGGER.warning(
+            "ble_hr diag: advertisement callback for %s rssi=%s",
+            self.address,
+            service_info.rssi,
+        )
         if self._client is None or not self._client.is_connected:
             self.hass.async_create_task(self._async_connect())
 
@@ -106,9 +111,12 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.hass, self.address, connectable=True
             )
             if not ble_device:
+                _LOGGER.warning(
+                    "ble_hr diag: no connectable device found for %s", self.address
+                )
                 return
             try:
-                _LOGGER.debug("Connecting to HR device %s", self.address)
+                _LOGGER.warning("ble_hr diag: connecting to %s", self.address)
                 client = await establish_connection(
                     BleakClient,
                     ble_device,
@@ -117,6 +125,13 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     max_attempts=3,
                 )
                 self._client = client
+
+                # Some watches refuse GATT access until bonded; try pairing
+                try:
+                    pair_result = await client.pair()
+                    _LOGGER.warning("ble_hr diag: pair() -> %r", pair_result)
+                except Exception as pair_err:  # noqa: BLE001
+                    _LOGGER.warning("ble_hr diag: pair() failed: %s", pair_err)
 
                 # Read battery level if exposed
                 battery = self.data.get("battery")
@@ -127,11 +142,21 @@ class HRCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except Exception:
                     pass
 
-                await client.start_notify(HR_MEASUREMENT_UUID, self._on_hr_notify)
+                try:
+                    await client.start_notify(HR_MEASUREMENT_UUID, self._on_hr_notify)
+                except Exception as notify_err:
+                    _LOGGER.warning(
+                        "ble_hr diag: start_notify failed for %s: %s",
+                        self.address,
+                        notify_err,
+                    )
+                    raise
                 self._update_state(connected=True, battery=battery)
-                _LOGGER.info("Connected to HR device %s (%s)", self.device_name, self.address)
+                _LOGGER.warning(
+                    "ble_hr diag: connected and subscribed to HR for %s", self.address
+                )
             except Exception as err:
-                _LOGGER.debug("HR connection to %s failed: %s", self.address, err)
+                _LOGGER.warning("HR connection to %s failed: %s", self.address, err)
                 self._client = None
 
     @callback
